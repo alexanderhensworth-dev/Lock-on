@@ -1,0 +1,1331 @@
+<roblox version="4"><Item class="Folder" referent="R0"><Properties><string name="Name">HERON-9 Pod</string></Properties><Item class="Script" referent="R1"><Properties><bool name="Disabled">false</bool><string name="Name">PodServer</string><token name="RunContext">1</token><ProtectedString name="Source"><![CDATA[--[[
+	HERON-9 POD  |  SERVER SCRIPT  (goes in ServerScriptService)
+	Builds the pill-shaped pod, the floating seat and the hatch. Everything is anchored parts, no assets needed.
+	The startup sequence and the view outside live in PodClient.
+]]
+
+local CONFIG = {
+	Position = Vector3.new(0, 0, -40), -- where the pod stands (it drops itself onto the ground)
+	FacingDegrees = -90,               -- turn the whole pod (-90 puts the hatch toward the default spawn)
+	PromptKey = Enum.KeyCode.E,
+}
+
+local TweenService = game:GetService("TweenService")
+local Players = game:GetService("Players")
+
+local HULL    = Color3.fromRGB(62, 78, 96)
+local HULL_LT = Color3.fromRGB(104, 124, 142)
+local DARK    = Color3.fromRGB(24, 29, 36)
+local TRIM    = Color3.fromRGB(232, 152, 52)
+local PAD     = Color3.fromRGB(46, 92, 96)
+
+local SEG = 36                                   -- ten-sided pod, 36 degrees a side
+local HALF = math.rad(SEG / 2)
+local SCREEN_DIST = 6.1                          -- pilot's eye to screen
+local SCREEN_H = 2 * SCREEN_DIST * math.tan(math.rad(35.5))
+local FLOOR, CEIL = -5.3, 4.95                   -- measured from the pilot's eye
+local R = 8.45                                   -- radius of the pill
+local BARREL = 14.5                              -- length of its straight middle part
+local STAVES = 14                                -- plates around it
+local GROUND = -9.4                              -- ground, measured from the pilot's eye
+
+local function sideWidth(dist)
+	return 2 * dist * math.tan(HALF)
+end
+
+-- find the ground under the chosen spot
+local spot = CONFIG.Position
+local hit = workspace:Raycast(spot + Vector3.new(0, 60, 0), Vector3.new(0, -500, 0))
+local groundY = hit and hit.Position.Y or spot.Y
+local EYE = CFrame.new(spot.X, groundY - GROUND, spot.Z) * CFrame.Angles(0, math.rad(CONFIG.FacingDegrees), 0)
+
+local pod = Instance.new("Model")
+pod.Name = "HeronPod"
+pcall(function()   -- keep the whole pod loaded when StreamingEnabled is on
+	pod.ModelStreamingMode = Enum.ModelStreamingMode.Persistent
+end)
+
+local function part(name, size, cf, color, material, parent)
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Anchored = true
+	p.Size = size
+	p.CFrame = EYE * cf
+	p.Color = color
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Parent = parent or pod
+	return p
+end
+
+local function disc(name, radius, height, y, color, material)
+	local p = part(name, Vector3.new(height, radius * 2, radius * 2),
+		CFrame.new(0, y, 0) * CFrame.Angles(0, 0, math.rad(90)), color, material)
+	p.Shape = Enum.PartType.Cylinder
+	return p
+end
+
+-- a frame that points outward at a compass angle around the pilot (0 = ahead, + = right)
+local function around(degrees)
+	return CFrame.Angles(0, -math.rad(degrees), 0)
+end
+
+local eye = part("Eye", Vector3.new(0.2, 0.2, 0.2), CFrame.new(), DARK)
+eye.Transparency = 1
+eye.CanCollide = false
+eye.CanQuery = false
+eye.CanTouch = false
+
+---------------------------------------------------------------- pill shell
+local STEP = 2 * math.pi / STAVES
+local function plateWidth(radius)
+	return 2 * radius * math.tan(STEP / 2) + 0.08
+end
+local function around_z(i)       -- outward along +X, rolled round the long axis
+	return CFrame.Angles(0, 0, i * STEP)
+end
+
+local DOOR_Z0, DOOR_Z1 = 1.2, 7.4
+local function stave(i, z0, z1)
+	local under = i >= 9 and i <= 12
+	part("Hull", Vector3.new(0.35, plateWidth(R), z1 - z0), around_z(i) * CFrame.new(R, 0, (z0 + z1) / 2), under and HULL or HULL_LT)
+	if not under then
+		part("Lining", Vector3.new(0.3, plateWidth(R - 0.5) - 0.35, z1 - z0 - 0.3), around_z(i) * CFrame.new(R - 0.45, 0, (z0 + z1) / 2), i % 2 == 0 and PAD or DARK)
+	end
+end
+for i = 0, STAVES - 1 do
+	if i <= 1 or i == STAVES - 1 then          -- hatch side
+		stave(i, 0, DOOR_Z0)
+		stave(i, DOOR_Z1, BARREL)
+	else
+		stave(i, 0, BARREL)
+	end
+	for _, z in ipairs({ 0.5, BARREL - 0.4 }) do
+		part("Hoop", Vector3.new(0.5, plateWidth(R + 0.1), 0.6), around_z(i) * CFrame.new(R + 0.05, 0, z), DARK, Enum.Material.Metal)
+	end
+end
+
+-- rounded ends, built from four rings of plates and a cap
+for _, tip in ipairs({ { z = 0, s = 1 }, { z = BARREL, s = -1 } }) do
+	local edges = { 0, 20, 40, 58, 73 }
+	for ring = 1, 4 do
+		local low, high = math.rad(edges[ring]), math.rad(edges[ring + 1])
+		local mid = (low + high) / 2
+		local wide, narrow = plateWidth(R * math.cos(low)), plateWidth(R * math.cos(high))
+		local long, side = 2 * R * math.tan((high - low) / 2) + 0.06, (wide - narrow) / 2
+		for i = 0, STAVES - 1 do
+			local color = ring == 3 and HULL or ((i >= 9 and i <= 12) and HULL or HULL_LT)
+			local at = CFrame.new(0, 0, tip.z) * around_z(i) * CFrame.Angles(0, mid * tip.s, 0) * CFrame.new(R, 0, 0)
+			part("Dome", Vector3.new(0.35, narrow, long), at, color)
+			for _, d in ipairs({ -1, 1 }) do       -- a wedge on each side makes the plate taper toward the tip
+				local wedge = Instance.new("WedgePart")
+				wedge.Name = "DomeEdge"
+				wedge.Anchored = true
+				wedge.Size = Vector3.new(0.35, long, side)
+				wedge.CFrame = EYE * at * CFrame.fromMatrix(Vector3.new(0, d * (narrow + side) / 2, 0),
+					Vector3.new(-tip.s * d, 0, 0), Vector3.new(0, 0, -tip.s), Vector3.new(0, -d, 0))
+				wedge.Color = color
+				wedge.Material = Enum.Material.SmoothPlastic
+				wedge.Parent = pod
+			end
+		end
+	end
+	for _, cap in ipairs({ { 2.75, 8.02, TRIM }, { 2.45, 8.2, DARK }, { 1.5, 8.34, HULL_LT } }) do
+		local p = part("Cap", Vector3.new(0.4, cap[1] * 2, cap[1] * 2), CFrame.new(0, 0, tip.z - cap[2] * tip.s) * CFrame.Angles(0, math.rad(90), 0), cap[3])
+		p.Shape = Enum.PartType.Cylinder
+	end
+end
+
+-- swept crest along the top, and the stand
+for _, s in ipairs({ -1, 1 }) do
+	part("Crest", Vector3.new(0.3, 1.3, 8), CFrame.new(1.3 * s, R + 0.75, 9) * CFrame.Angles(math.rad(-9), math.rad(5 * s), math.rad(-14 * s)), HULL)
+	part("CrestTip", Vector3.new(0.33, 0.45, 3.2), CFrame.new(1.62 * s, R + 1.75, 13.2) * CFrame.Angles(math.rad(-9), math.rad(5 * s), math.rad(-14 * s)), TRIM)
+	for _, z in ipairs({ 0.5, BARREL - 0.4 }) do
+		part("Leg", Vector3.new(0.7, 4.6, 0.9), CFrame.new(5.6 * s, -7.5, z) * CFrame.Angles(0, 0, math.rad(24 * s)), DARK, Enum.Material.Metal)
+		part("Foot", Vector3.new(2.2, 0.35, 2), CFrame.new(6.5 * s, GROUND + 0.18, z), DARK, Enum.Material.Metal)
+	end
+end
+
+-- floor, ceiling over the pilot, way in
+disc("Floor", 5.75, 0.3, FLOOR - 0.15, DARK, Enum.Material.Metal)
+part("FloorBack", Vector3.new(11.4, 0.3, 10.6), CFrame.new(0, FLOOR - 0.16, 5.3), DARK, Enum.Material.Metal)
+part("Walkway", Vector3.new(10.6, 0.06, 5.4), CFrame.new(0.6, FLOOR + 0.02, (DOOR_Z0 + DOOR_Z1) / 2), HULL, Enum.Material.DiamondPlate)
+part("Sill", Vector3.new(1.6, 0.3, DOOR_Z1 - DOOR_Z0), CFrame.new(6.2, FLOOR - 0.14, (DOOR_Z0 + DOOR_Z1) / 2), TRIM)
+-- bulkhead that closes off the tail
+for _, b in ipairs({ { R - 0.35, 10.2, HULL }, { 4.9, 10, DARK }, { 4.6, 9.9, PAD }, { 1.7, 9.8, DARK } }) do
+	local wall = part("Bulkhead", Vector3.new(0.4, b[1] * 2, b[1] * 2), CFrame.new(0, 0, b[2]) * CFrame.Angles(0, math.rad(90), 0), b[3])
+	wall.Shape = Enum.PartType.Cylinder
+end
+disc("Ceiling", 6.3, 0.3, CEIL + 0.15, DARK, Enum.Material.Metal)
+
+local ramp = Instance.new("WedgePart")
+ramp.Name = "Ramp"
+ramp.Anchored = true
+ramp.Size = Vector3.new(5, FLOOR - GROUND, 8)
+ramp.CFrame = EYE * around(90) * CFrame.new((DOOR_Z0 + DOOR_Z1) / 2, (FLOOR + GROUND) / 2, -10.9)
+ramp.Color = DARK
+ramp.Material = Enum.Material.DiamondPlate
+ramp.Parent = pod
+
+---------------------------------------------------------------- screens, window ribs, rear walls
+local screens = Instance.new("Folder")
+screens.Name = "Screens"
+screens.Parent = pod
+
+local strips = Instance.new("Folder")
+strips.Name = "Strips"
+strips.Parent = pod
+
+for k = -2, 2 do
+	local at = around(k * SEG)
+	-- turned 180 so the part's Front face looks at the pilot
+	local s = part("Screen" .. k, Vector3.new(sideWidth(SCREEN_DIST), SCREEN_H, 0.15),
+		at * CFrame.new(0, 0, -SCREEN_DIST - 0.075) * CFrame.Angles(0, math.pi, 0), Color3.fromRGB(6, 9, 12), nil, screens)
+	s:SetAttribute("Index", k)
+	for _, v in ipairs({ -1, 1 }) do
+		part("Bezel", Vector3.new(sideWidth(SCREEN_DIST) + 0.05, 1.3, 0.3), at * CFrame.new(0, 4.82 * v, -5.9) * CFrame.Angles(math.rad(38 * v), 0, 0), HULL, Enum.Material.Metal)
+	end
+end
+
+-- window ribs at every seam, each with a light strip
+for _, deg in ipairs({ -90, -54, -18, 18, 54, 90 }) do
+	local at = around(deg)
+	part("Rib", Vector3.new(0.32, SCREEN_H + 0.4, 0.45), at * CFrame.new(0, 0, -6.28), DARK, Enum.Material.Metal)
+	local strip = part("Strip", Vector3.new(0.07, SCREEN_H - 0.5, 0.06), at * CFrame.new(0, 0, -6.03), TRIM, Enum.Material.Neon, strips)
+	strip:SetAttribute("Angle", math.abs(deg))
+end
+-- strips running along the barrel behind the pilot
+for _, i in ipairs({ 1.5, 3.5, 5.5, 7.5 }) do
+	local strip = part("Strip", Vector3.new(0.06, 0.09, 8.6), around_z(i) * CFrame.new(R - 0.72, 0, 5.2), TRIM, Enum.Material.Neon, strips)
+	strip:SetAttribute("Angle", 150)
+end
+
+---------------------------------------------------------------- pilot seat: a reclined cradle held up from behind by one curved neck
+local function trim(name, size, cf, color, material)   -- seat dressing the player can walk through
+	local p = part(name, size, cf, color, material)
+	p.CanCollide = false
+	return p
+end
+
+local seat = Instance.new("Seat")
+seat.Name = "PilotSeat"
+seat.Anchored = true
+seat.Size = Vector3.new(2.2, 0.4, 2)
+seat.CFrame = EYE * CFrame.new(0, -3.3, 0.35)
+seat.Color = PAD
+seat.Material = Enum.Material.Fabric
+seat.Parent = pod
+
+local lean = CFrame.new(0, -1.15, 1.85) * CFrame.Angles(math.rad(13), 0, 0)
+trim("SeatBack", Vector3.new(2, 4.2, 0.35), lean, PAD, Enum.Material.Fabric)
+trim("SeatBackShell", Vector3.new(2.5, 4.7, 0.3), lean * CFrame.new(0, 0.1, 0.33), HULL_LT)
+trim("SeatSpine", Vector3.new(0.6, 5.4, 0.5), lean * CFrame.new(0, 0.2, 0.68), DARK, Enum.Material.Metal)
+trim("HeadRest", Vector3.new(1.3, 0.8, 0.45), lean * CFrame.new(0, 2.55, -0.06), PAD, Enum.Material.Fabric)
+trim("SeatShell", Vector3.new(2.6, 0.3, 2.5), CFrame.new(0, -3.66, 0.4), HULL_LT)
+-- one slim trough per leg, then a foot bar
+for _, s in ipairs({ -1, 1 }) do
+	local shin = CFrame.new(0.62 * s, -4.15, -1.55) * CFrame.Angles(math.rad(38), 0, 0)
+	trim("LegTrough", Vector3.new(1, 0.22, 2.3), shin, HULL_LT)
+	trim("LegPad", Vector3.new(0.7, 0.1, 2), shin * CFrame.new(0, 0.15, 0), PAD, Enum.Material.Fabric)
+	-- folded wing on each side: three long feathers fanned back from the hip
+	for f = 1, 3 do
+		local feather = CFrame.new((1.55 + f * 0.13) * s, -3.3, 0.6) * CFrame.Angles(math.rad(-4 + f * 13), math.rad(-5 * s), 0)
+		trim("Feather", Vector3.new(0.14, 0.95 - f * 0.1, 3.6 + f * 0.7), feather * CFrame.new(0, 0, 1 + f * 0.25), f == 2 and PAD or HULL_LT)
+		trim("FeatherTip", Vector3.new(0.17, 0.3, 0.8), feather * CFrame.new(0, 0, 2.6 + f * 0.6), TRIM)
+	end
+	trim("ArmRest", Vector3.new(0.5, 0.2, 2.7), CFrame.new(1.65 * s, -2.6, -0.7), HULL_LT)
+	trim("StickBase", Vector3.new(0.55, 0.3, 0.55), CFrame.new(1.65 * s, -2.42, -1.85), DARK, Enum.Material.Metal)
+	trim(s < 0 and "StickL" or "StickR", Vector3.new(0.18, 0.7, 0.18), CFrame.new(1.65 * s, -1.95, -1.85), HULL_LT, Enum.Material.Metal)
+	trim(s < 0 and "StickCapL" or "StickCapR", Vector3.new(0.26, 0.14, 0.26), CFrame.new(1.65 * s, -1.55, -1.85), TRIM)
+end
+trim("FootBar", Vector3.new(2.6, 0.2, 0.5), CFrame.new(0, -4.85, -2.45), DARK, Enum.Material.Metal)
+-- the neck
+local neck = { Vector3.new(0, -3.9, 0.6), Vector3.new(0, -4.35, 2), Vector3.new(0, -4.2, 3.6), Vector3.new(0, -3.6, 5), Vector3.new(0, -3.5, 6.6), Vector3.new(0, -4.2, 8), Vector3.new(0, -5.3, 8.9) }
+for i = 1, #neck - 1 do
+	local a, b = neck[i], neck[i + 1]
+	trim("Neck", Vector3.new(1.05, 0.7, (b - a).Magnitude + 0.35), CFrame.lookAt((a + b) / 2, b), i % 2 == 0 and HULL or HULL_LT, Enum.Material.Metal)
+	trim("NeckJoint", Vector3.new(1.25, 0.45, 0.45), CFrame.lookAt(b, b + (b - a)), DARK, Enum.Material.Metal)
+end
+
+---------------------------------------------------------------- console
+for k = -1, 1 do
+	local top = around(k * 34) * CFrame.new(0, -2.6, -3.75) * CFrame.Angles(math.rad(-46), 0, 0)
+	local shell = part("Console", Vector3.new(2.35, 1.35, 0.3), top * CFrame.new(0, 0, -0.18), HULL, Enum.Material.Metal)
+	shell.CanCollide = false
+	local lip = part("ConsoleLip", Vector3.new(2.35, 0.12, 0.36), top * CFrame.new(0, 0.7, -0.14), TRIM)
+	lip.CanCollide = false
+	local dash = part("Dash" .. k, Vector3.new(2.05, 1.05, 0.06), top * CFrame.Angles(0, math.pi, 0), Color3.fromRGB(6, 9, 12))
+	dash.CanCollide = false
+	local leg = part("ConsoleLeg", Vector3.new(0.4, 2.4, 0.4), around(k * 34) * CFrame.new(0, -4.1, -4.3), DARK, Enum.Material.Metal)
+	leg.CanCollide = false
+end
+
+---------------------------------------------------------------- lamp
+local lamp = disc("Lamp", 1.5, 0.12, CEIL - 0.05, Color3.fromRGB(255, 226, 184), Enum.Material.Neon)
+lamp.CanCollide = false
+local glow = part("GlowPoint", Vector3.new(0.2, 0.2, 0.2), CFrame.new(0, 3.6, -0.6), DARK)
+glow.Transparency = 1
+glow.CanCollide = false
+local light = Instance.new("PointLight")
+light.Color = Color3.fromRGB(255, 226, 184)
+light.Brightness = 1.6
+light.Range = 16
+light.Parent = glow
+
+---------------------------------------------------------------- hatch: three plates of the pill, swinging up like a wing
+local hatch = Instance.new("Model")
+hatch.Name = "Hatch"
+local hingeAngle = 1.5 * STEP
+local hinge = EYE * CFrame.new(R / math.cos(STEP / 2) * math.cos(hingeAngle), R / math.cos(STEP / 2) * math.sin(hingeAngle), (DOOR_Z0 + DOOR_Z1) / 2)
+local hatchParts, hatchSolid = {}, {}
+local function hatchPart(name, size, cf, color)        -- cf is where it sits when closed
+	local p = part(name, size, cf, color, nil, hatch)
+	p.CanCollide = false
+	table.insert(hatchParts, { p, hinge:ToObjectSpace(EYE * cf) })
+	return p
+end
+local doorLen, doorMid = DOOR_Z1 - DOOR_Z0 - 0.08, (DOOR_Z0 + DOOR_Z1) / 2
+for i = -1, 1 do
+	table.insert(hatchSolid, hatchPart("Door", Vector3.new(0.4, plateWidth(R), doorLen), around_z(i) * CFrame.new(R, 0, doorMid), HULL_LT))
+	hatchPart("DoorLining", Vector3.new(0.3, plateWidth(R - 0.5) - 0.35, doorLen - 0.3), around_z(i) * CFrame.new(R - 0.45, 0, doorMid), i == 0 and PAD or DARK)
+	for _, s in ipairs({ -1, 1 }) do
+		hatchPart("DoorEdge", Vector3.new(0.46, plateWidth(R), 0.16), around_z(i) * CFrame.new(R, 0, doorMid + s * (doorLen / 2 - 0.1)), TRIM)
+	end
+end
+local badge = hatchPart("Badge", Vector3.new(5, 1.5, 0.06), CFrame.new(R + 0.22, 0.2, doorMid) * CFrame.Angles(0, math.rad(-90), 0), HULL_LT)
+local badgeGui = Instance.new("SurfaceGui")
+badgeGui.Face = Enum.NormalId.Front
+badgeGui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+badgeGui.PixelsPerStud = 60
+local badgeText = Instance.new("TextLabel")
+badgeText.Size = UDim2.fromScale(1, 1)
+badgeText.BackgroundTransparency = 1
+badgeText.Font = Enum.Font.Michroma
+badgeText.Text = "HERON-9"
+badgeText.TextSize = 46
+badgeText.TextColor3 = DARK
+badgeText.Parent = badgeGui
+badgeGui.Parent = badge
+hatch.Parent = pod
+
+local swing = Instance.new("NumberValue")
+local function placeHatch()
+	local turn = hinge * CFrame.Angles(0, 0, math.rad(swing.Value))
+	for _, entry in ipairs(hatchParts) do
+		entry[1].CFrame = turn * entry[2]
+	end
+end
+swing.Changed:Connect(placeHatch)
+swing.Value = 95
+placeHatch()
+
+local function setHatch(open)
+	TweenService:Create(swing, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), { Value = open and 95 or 0 }):Play()
+	for _, p in ipairs(hatchSolid) do
+		p.CanCollide = not open
+	end
+end
+
+---------------------------------------------------------------- sitting down
+local prompt = Instance.new("ProximityPrompt")
+prompt.ActionText = "Sit down"
+prompt.ObjectText = "HERON-9 pod"
+prompt.KeyboardKeyCode = CONFIG.PromptKey
+prompt.MaxActivationDistance = 9
+prompt.RequiresLineOfSight = false
+prompt.Parent = seat
+
+prompt.Triggered:Connect(function(player)
+	local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Health > 0 and not seat.Occupant then
+		seat:Sit(humanoid)
+	end
+end)
+
+seat:GetPropertyChangedSignal("Occupant"):Connect(function()
+	local taken = seat.Occupant ~= nil
+	prompt.Enabled = not taken
+	setHatch(not taken)
+	if not taken then
+		-- short pause so the pilot isn't pulled straight back into the seat
+		seat.Disabled = true
+		task.delay(2.5, function()
+			seat.Disabled = false
+		end)
+	end
+end)
+
+pod.PrimaryPart = eye
+pod.Parent = workspace
+]]></ProtectedString></Properties></Item><Item class="Script" referent="R2"><Properties><bool name="Disabled">false</bool><string name="Name">PodClient</string><token name="RunContext">2</token><ProtectedString name="Source"><![CDATA[--[[
+	HERON-9 POD  |  LOCAL SCRIPT  (goes in StarterPlayer > StarterPlayerScripts)
+	Sit in the pod and the mech wakes up around you.
+
+	How the view works: each of the five screens holds a ViewportFrame. Every ViewportFrame
+	camera sits at the mech's eye, points the same way its screen does, and uses the field of
+	view that screen fills from the pilot's seat. That is why the picture lines up across the
+	window ribs like one wide window.
+]]
+
+local CONFIG = {
+	View = "Demo",        -- "Demo" = built-in harbour city,  "Map" = copy of your own map
+	                      -- for "Map", put an anchored part named MechEye where the mech's head should be
+	MapPartLimit = 1200,  -- most map parts copied into each screen (lower = faster)
+	BootSpeed = 1,        -- 2 = startup plays twice as fast
+	EyeHeight = 62,       -- how tall the mech feels in the demo city
+	WalkSpeed = 26,
+	TurnSpeed = 30,       -- degrees per second
+	PilotFov = 72,
+	LookSpeed = 0.28,     -- mouse
+	TouchLookSpeed = 0.32,
+	Sounds = {            -- swap in your own ids, "" = silent
+		Tick = "rbxasset://sounds/electronicpingshort.wav",
+		Clunk = "rbxasset://sounds/switch.wav",
+		Step = "rbxasset://sounds/bass.wav",
+	},
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local pod = workspace:WaitForChild("HeronPod")
+local seat = pod:WaitForChild("PilotSeat")
+local eyePart = pod:WaitForChild("Eye")
+local screensFolder = pod:WaitForChild("Screens")
+local stripsFolder = pod:WaitForChild("Strips")
+local podLight = pod:WaitForChild("GlowPoint"):WaitForChild("PointLight")
+local lamp = pod:WaitForChild("Lamp")
+local EYE = eyePart.CFrame
+
+local sticks = {}
+for _, side in ipairs({ "L", "R" }) do
+	local stick, cap = pod:WaitForChild("Stick" .. side), pod:WaitForChild("StickCap" .. side)
+	local pivot = stick.CFrame * CFrame.new(0, -stick.Size.Y / 2, 0)
+	table.insert(sticks, { stick = stick, cap = cap, pivot = pivot, stickOffset = pivot:ToObjectSpace(stick.CFrame), capOffset = pivot:ToObjectSpace(cap.CFrame) })
+end
+
+local TEAL  = Color3.fromRGB(120, 255, 228)
+local AMBER = Color3.fromRGB(255, 178, 66)
+local CORAL = Color3.fromRGB(255, 104, 86)
+local INK   = Color3.fromRGB(5, 9, 13)
+local WHITE = Color3.new(1, 1, 1)
+
+local RAD, sin, cos, tan, abs = math.rad, math.sin, math.cos, math.tan, math.abs
+
+local function clamp01(x) return math.clamp(x, 0, 1) end
+local function mix(a, b, k) return a + (b - a) * k end
+
+---------------------------------------------------------------- small instance helper
+local function make(class, props, parent)
+	local inst = Instance.new(class)
+	for key, value in pairs(props) do
+		inst[key] = value
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function box(parent, size, cf, color, shape)
+	return make("Part", {
+		Anchored = true, CanCollide = false, CastShadow = false, Size = size, CFrame = cf, Color = color,
+		Material = Enum.Material.SmoothPlastic, Shape = shape or Enum.PartType.Block,
+		TopSurface = Enum.SurfaceType.Smooth, BottomSurface = Enum.SurfaceType.Smooth,
+	}, parent)
+end
+
+---------------------------------------------------------------- the world outside
+local colliders = {}     -- buildings the mech can't walk through: {x, z, halfX, halfZ}
+local START = CFrame.new(0, CONFIG.EyeHeight, 330)
+local useMap = CONFIG.View == "Map"
+
+local seed = 71
+local function rnd(a, b)  -- fixed little random, so the city is the same every time
+	seed = (seed * 16807) % 2147483647
+	return a + (b - a) * (seed / 2147483647)
+end
+
+local function buildDemoWorld()
+	local world = Instance.new("Folder")
+	world.Name = "World"
+
+	for x = -1, 1 do
+		for z = -1, 1 do
+			box(world, Vector3.new(2048, 4, 2048), CFrame.new(x * 2048, -6, z * 2048), Color3.fromRGB(74, 142, 164))
+		end
+	end
+	-- town island, quay and streets
+	box(world, Vector3.new(860, 6, 900), CFrame.new(0, -3, 60), Color3.fromRGB(150, 164, 140))
+	box(world, Vector3.new(900, 4, 940), CFrame.new(0, -4, 60), Color3.fromRGB(196, 186, 166))
+	box(world, Vector3.new(58, 0.6, 900), CFrame.new(0, 0.2, 60), Color3.fromRGB(98, 104, 112))
+	for z = -300, 420, 120 do
+		box(world, Vector3.new(860, 0.5, 30), CFrame.new(0, 0.1, z), Color3.fromRGB(110, 116, 122))
+	end
+	for z = -370, 500, 30 do
+		box(world, Vector3.new(2.4, 0.3, 13), CFrame.new(0, 0.6, z), Color3.fromRGB(228, 214, 176))
+	end
+
+	local walls = {
+		Color3.fromRGB(232, 218, 194), Color3.fromRGB(206, 132, 104), Color3.fromRGB(122, 148, 168),
+		Color3.fromRGB(240, 234, 222), Color3.fromRGB(172, 186, 164), Color3.fromRGB(220, 176, 122),
+	}
+	for z = -360, 480, 120 do
+		for _, x in ipairs({ -350, -262, -174, -86, 86, 174, 262, 350 }) do
+			if rnd(0, 1) > 0.14 then
+				local w, d = rnd(42, 62), rnd(46, 74)
+				local far = clamp01((abs(x) - 60) / 300)
+				local h = rnd(16, 40) + rnd(0, 1) ^ 2 * mix(34, 92, far)
+				local px, pz = x + rnd(-6, 6), z + rnd(-5, 5)
+				local color = walls[math.floor(rnd(1, 6.99))]
+				box(world, Vector3.new(w, h, d), CFrame.new(px, h / 2, pz), color)
+				box(world, Vector3.new(w + 2, 2.5, d + 2), CFrame.new(px, h + 0.6, pz), color:Lerp(INK, 0.45))
+				local floors = math.min(4, math.floor(h / 13))
+				for f = 1, floors do
+					box(world, Vector3.new(w + 0.8, 4.2, d + 0.8), CFrame.new(px, (f - 0.35) * h / floors, pz), color:Lerp(Color3.fromRGB(46, 70, 92), 0.72))
+				end
+				if rnd(0, 1) > 0.5 then
+					box(world, Vector3.new(w * 0.35, 8, d * 0.3), CFrame.new(px + w * 0.15, h + 5, pz), color:Lerp(INK, 0.25))
+				end
+				table.insert(colliders, { px, pz, w / 2 + 13, d / 2 + 13 })
+			end
+		end
+	end
+
+	-- harbour lamp tower out in the bay
+	for i = 0, 5 do
+		box(world, Vector3.new(34 - i * 4, 30, 34 - i * 4), CFrame.new(-120, 12 + i * 30, -640) * CFrame.Angles(0, i * 0.26, 0),
+			i % 2 == 0 and Color3.fromRGB(238, 232, 220) or Color3.fromRGB(70, 118, 126))
+	end
+	box(world, Vector3.new(24, 16, 24), CFrame.new(-120, 184, -640), Color3.fromRGB(255, 214, 128))
+
+	-- mountains: big blocks standing on one corner, half sunk, paler with distance
+	for i = 1, 34 do
+		local a = i / 34 * math.pi * 2 + rnd(-0.07, 0.07)
+		local r = rnd(1150, 1800)
+		local s = rnd(300, 560)
+		local color = Color3.fromRGB(74, 122, 124):Lerp(Color3.fromRGB(176, 206, 220), clamp01((r - 1050) / 850))
+		box(world, Vector3.new(s, s * rnd(0.8, 1.2), s), CFrame.new(sin(a) * r, -s * 0.3, -cos(a) * r)
+			* CFrame.Angles(0, rnd(0, 6), 0) * CFrame.Angles(RAD(45), 0, RAD(35)), color)
+	end
+	-- clouds
+	for i = 1, 13 do
+		local a = i / 13 * math.pi * 2 + rnd(-0.15, 0.15)
+		local r, y = rnd(1900, 2300), rnd(420, 900)
+		for j = -3, 3 do
+			local s = rnd(200, 420) * (1 - abs(j) * 0.17)
+			box(world, Vector3.new(s, s, s), CFrame.new(sin(a + j * 0.07) * r, y + rnd(-10, 60) - abs(j) * 22, -cos(a + j * 0.07) * r),
+				Color3.fromRGB(250, 246, 240):Lerp(Color3.fromRGB(206, 222, 234), rnd(0, 0.5)), Enum.PartType.Ball)
+		end
+	end
+	return world
+end
+
+local function copyMap()
+	local world = Instance.new("Folder")
+	world.Name = "World"
+	local mech = workspace:FindFirstChild("MechEye", true)
+	if mech and mech:IsA("BasePart") then
+		START = mech.CFrame
+	else
+		warn("[HERON-9] View is set to Map but there is no part named MechEye, using a spot above the pod")
+		START = EYE + Vector3.new(0, CONFIG.EyeHeight, 0)
+	end
+	local found = {}
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("BasePart") and not d:IsA("Terrain") and d ~= mech and d.Transparency < 1 and not d:IsDescendantOf(pod) then
+			local model = d:FindFirstAncestorOfClass("Model")
+			if not (model and Players:GetPlayerFromCharacter(model)) then
+				table.insert(found, d)
+			end
+		end
+	end
+	table.sort(found, function(a, b)
+		return (a.Position - START.Position).Magnitude < (b.Position - START.Position).Magnitude
+	end)
+	for i = 1, math.min(#found, CONFIG.MapPartLimit) do
+		local copy = found[i]:Clone()
+		if copy then
+			for _, child in ipairs(copy:GetDescendants()) do
+				if child:IsA("LuaSourceContainer") or child:IsA("Sound") then
+					child:Destroy()
+				end
+			end
+			copy.Anchored = true
+			copy.Parent = world
+		end
+	end
+	return world
+end
+
+---------------------------------------------------------------- the mech's own hands, seen from its eye
+local STEEL, STEEL_DK = Color3.fromRGB(150, 172, 182), Color3.fromRGB(58, 74, 88)
+local HAND = {}          -- each: {size, color, bone, offset}
+local function bone(name, size, color, offset)
+	table.insert(HAND, { size = size, color = color, bone = name, offset = offset })
+end
+bone("arm", Vector3.new(5.6, 5.2, 17), STEEL, CFrame.new(0, 0, 9.5))
+bone("arm", Vector3.new(6.2, 1.6, 12), Color3.fromRGB(62, 128, 130), CFrame.new(0, 2.4, 9.5))
+bone("arm", Vector3.new(6.1, 5.7, 1.5), AMBER, CFrame.new(0, 0, 2.2))
+bone("palm", Vector3.new(6.6, 2.6, 5.6), STEEL_DK, CFrame.new(0, 0, 0))
+bone("palm", Vector3.new(5.6, 0.9, 4.4), STEEL, CFrame.new(0, 1.6, 0.2))
+for f = 1, 3 do
+	bone("f" .. f .. "a", Vector3.new(1.8, 1.9, 3.7), STEEL, CFrame.new(0, 0, -1.75))
+	bone("f" .. f .. "b", Vector3.new(1.55, 1.6, 3.3), STEEL_DK, CFrame.new(0, 0, -1.55))
+end
+bone("ta", Vector3.new(1.9, 1.9, 3.2), STEEL, CFrame.new(0, 0, -1.4))
+bone("tb", Vector3.new(1.6, 1.6, 2.8), STEEL_DK, CFrame.new(0, 0, -1.3))
+
+-- where every bone sits, relative to the mech's eye. s = -1 left, 1 right
+local function handPose(s, raise, curl, stride, sway)
+	local rest = CFrame.new(13.5 * s, -20 + abs(stride) * 1.5, -25 - stride * 5 * s) * CFrame.Angles(RAD(-6), RAD(5 * s), 0)
+	-- raised: fingers up, palm turned to the pilot
+	local up = CFrame.fromMatrix(Vector3.new(5.6 * s, -4.5 + sway, -25), Vector3.new(-1, 0, 0), Vector3.new(0, 0, -1), Vector3.new(0, -1, 0))
+		* CFrame.Angles(RAD(10), RAD(-7 * s), 0)
+	local palm = rest:Lerp(up, raise)
+	local elbow = Vector3.new(19 * s, -29, -5):Lerp(Vector3.new(12 * s, -29, -15), raise)
+	local wrist = palm * Vector3.new(0, 0, 2.6)
+	local bones = { palm = palm, arm = CFrame.lookAt(wrist, wrist + (wrist - elbow)) }
+	for f = 1, 3 do
+		local a = palm * CFrame.new((f - 2) * 2.15, 0, -2.7) * CFrame.Angles(-curl * 1.45 - 0.12, RAD((2 - f) * 4 * (1 - curl)), 0)
+		bones["f" .. f .. "a"] = a
+		bones["f" .. f .. "b"] = a * CFrame.new(0, 0, -3.5) * CFrame.Angles(-curl * 1.7 - 0.14, 0, 0)
+	end
+	local t = palm * CFrame.new(-3.2 * s, -0.3, 1) * CFrame.Angles(-0.3 - curl * 0.5, RAD(mix(48, 18, curl) * s), 0)
+	bones.ta = t
+	bones.tb = t * CFrame.new(0, 0, -2.9) * CFrame.Angles(-curl * 0.7, RAD(-(14 + 46 * curl) * s), 0)
+	return bones
+end
+
+---------------------------------------------------------------- one screen
+local PX = 100           -- pixels per stud on the screens
+local panels = {}
+local SKY_TOP, SKY_LOW, HAZE = Color3.fromRGB(38, 104, 168), Color3.fromRGB(206, 230, 236), Color3.fromRGB(150, 192, 206)
+
+local function text(parent, props)
+	local base = {
+		BackgroundTransparency = 1, Font = Enum.Font.Michroma, TextColor3 = TEAL, TextSize = 18,
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, Text = "",
+		TextStrokeColor3 = INK, TextStrokeTransparency = 0.45,
+	}
+	for k, v in pairs(props) do base[k] = v end
+	return make("TextLabel", base, parent)
+end
+
+local function bar(parent, props)
+	local base = { BorderSizePixel = 0, BackgroundColor3 = TEAL }
+	for k, v in pairs(props) do base[k] = v end
+	return make("Frame", base, parent)
+end
+
+local function buildPanel(part, worldTemplate)
+	local k = part:GetAttribute("Index")
+	local toScreen = EYE:ToObjectSpace(part.CFrame).Position
+	local dist = toScreen.Magnitude - part.Size.Z / 2
+	local halfW, halfH = part.Size.X / 2 / dist, part.Size.Y / 2 / dist   -- tangents of the half angles
+	local W, H = part.Size.X * PX, part.Size.Y * PX
+
+	local p = {
+		k = k, W = W, H = H, tanW = halfW, tanH = halfH, part = part,
+		yaw = math.atan2(toScreen.X, -toScreen.Z),
+		turn = CFrame.lookAt(Vector3.zero, toScreen),
+		hud = {}, arms = {}, drone = {},
+	}
+
+	p.gui = make("SurfaceGui", {
+		Name = "HeronScreen", Face = Enum.NormalId.Front, SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud,
+		PixelsPerStud = PX, LightInfluence = 0, Brightness = 1.15, ClipsDescendants = true, Active = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Adornee = part, ResetOnSpawn = false,
+	}, playerGui)
+	local root = bar(p.gui, { Name = "Root", Size = UDim2.fromScale(1, 1), BackgroundColor3 = INK, ClipsDescendants = true })
+	p.root = root
+
+	-- sky, always centred on the horizon
+	p.sky = bar(root, { Name = "Sky", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromScale(1, 4), BackgroundColor3 = WHITE, ZIndex = 1 })
+	make("UIGradient", {
+		Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, SKY_TOP), ColorSequenceKeypoint.new(0.34, SKY_TOP),
+			ColorSequenceKeypoint.new(0.5, SKY_LOW), ColorSequenceKeypoint.new(0.515, HAZE), ColorSequenceKeypoint.new(1, HAZE),
+		}),
+	}, p.sky)
+	p.monoSky = bar(root, { Name = "MonoSky", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(7, 30, 36), ZIndex = 2 })
+
+	-- the window itself
+	p.view = make("ViewportFrame", {
+		Name = "Outside", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 3,
+		Ambient = Color3.fromRGB(134, 144, 164), LightColor = Color3.fromRGB(214, 202, 182), LightDirection = Vector3.new(-0.55, -0.75, -0.45),
+	}, root)
+	p.camera = make("Camera", { FieldOfView = math.deg(2 * math.atan(halfH)), CFrame = START * p.turn }, p.view)
+	p.view.CurrentCamera = p.camera
+	worldTemplate:Clone().Parent = p.view
+
+	if abs(k) <= 1 then
+		for _, s in ipairs({ -1, 1 }) do
+			for _, b in ipairs(HAND) do
+				table.insert(p.arms, { part = box(p.view, b.size, START, b.color), side = s, bone = b.bone, offset = b.offset })
+			end
+		end
+	end
+	if not useMap then
+		for _, d in ipairs({
+			{ Vector3.new(6, 5, 16), CFrame.new(), Color3.fromRGB(62, 58, 74) },
+			{ Vector3.new(30, 1, 6), CFrame.new(0, 1, 1), Color3.fromRGB(92, 84, 104) },
+			{ Vector3.new(1, 7, 5), CFrame.new(0, 4, 6), Color3.fromRGB(92, 84, 104) },
+			{ Vector3.new(3, 3, 3), CFrame.new(0, 0, -8), CORAL },
+		}) do
+			table.insert(p.drone, { part = box(p.view, d[1], START, d[3]), offset = d[2] })
+		end
+	end
+
+	---------------- startup layers
+	p.lines = {}
+	for i = 1, 18 do
+		p.lines[i] = bar(root, { Name = "Line", AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.new(1, 0, 0, 4), Visible = false, ZIndex = 8 })
+	end
+	p.lidTop = bar(root, { Name = "LidTop", Size = UDim2.fromScale(1, 0.5), BackgroundColor3 = INK, ZIndex = 6 })
+	p.lidLow = bar(root, { Name = "LidLow", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 0.5), BackgroundColor3 = INK, ZIndex = 6 })
+	p.rimTop = bar(p.lidTop, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 5) })
+	p.rimLow = bar(p.lidLow, { Size = UDim2.new(1, 0, 0, 5) })
+	p.flash = bar(root, { Name = "Flash", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(214, 255, 246), BackgroundTransparency = 1, ZIndex = 9 })
+
+	p.wash = bar(root, { Name = "Wash", Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, Visible = false, ZIndex = 7 })
+	p.washColor = make("UIGradient", { Rotation = 90, Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, INK), ColorSequenceKeypoint.new(1, INK) }) }, p.wash)
+	p.dashes = {}
+	for i = 1, (k == 0 and 140 or 80) do
+		p.dashes[i] = bar(root, { Name = "Dash", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(4, 4), Visible = false, ZIndex = 8 })
+	end
+
+	---------------- instruments
+	local function layer(name, delayBy)
+		local f = make("Frame", { Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, ZIndex = 5 }, root)
+		table.insert(p.hud, { frame = f, delay = delayBy })
+		return f
+	end
+
+	local function plate(parent, x, y, w, h)     -- dark glass behind the readouts
+		return bar(parent, { Position = UDim2.fromScale(x, y), Size = UDim2.fromScale(w, h), BackgroundColor3 = INK, BackgroundTransparency = 0.42, ZIndex = 0 })
+	end
+
+	-- heading ribbon, one curve running across all five screens
+	local ribbon = layer("Ribbon", 0.1 + abs(k) * 0.16)
+	bar(ribbon, { Position = UDim2.fromScale(0, 0.12), Size = UDim2.fromScale(1, 0.115), BackgroundColor3 = INK, BackgroundTransparency = 0.5, ZIndex = 0 })
+	p.ticks, p.labels = {}, {}
+	for i = 1, 10 do p.ticks[i] = bar(ribbon, { AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(2, 14) }) end
+	for i = 1, 4 do p.labels[i] = text(ribbon, { AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(80, 24), TextSize = 20, TextXAlignment = Enum.TextXAlignment.Center }) end
+
+	if k == 0 then
+		local aim = layer("Aim", 0.55)
+		local diamond = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(54, 54), Rotation = 45, BackgroundTransparency = 1 }, aim)
+		make("UIStroke", { Color = TEAL, Thickness = 3 }, diamond)
+		p.diamond = diamond
+		bar(aim, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(5, 5), Rotation = 45, BackgroundColor3 = AMBER })
+		p.ring = {}
+		for i = 1, 30 do
+			p.ring[i] = bar(aim, { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(3, i % 5 == 0 and 18 or 10), BackgroundTransparency = 0.1 })
+		end
+		p.ladder = {}
+		for _, deg in ipairs({ -20, -10, 10, 20 }) do
+			for _, s in ipairs({ -1, 1 }) do
+				table.insert(p.ladder, { deg = deg, frame = bar(aim, { AnchorPoint = Vector2.new(s < 0 and 1 or 0, 0.5), Position = UDim2.new(0.5, 62 * s, 0.5, 0), Size = UDim2.fromOffset(38, 3), BackgroundTransparency = 0.1 }) })
+			end
+		end
+		p.caption = text(root, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.7), Size = UDim2.new(1, 0, 0, 40), TextSize = 20, TextColor3 = AMBER, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 10 })
+	elseif k == 1 then
+		local read = layer("Readout", 0.8)
+		p.read = {}
+		plate(read, 0.4, 0.5, 0.56, 0.235)
+		for i, name in ipairs({ "SPEED", "HEADING", "STRIDE" }) do
+			local y = 0.515 + (i - 1) * 0.075
+			text(read, { Position = UDim2.new(0.47, 0, y, 0), Size = UDim2.fromOffset(200, 16), TextSize = 13, Text = name })
+			p.read[i] = text(read, { Position = UDim2.new(0.47, 0, y, 17), Size = UDim2.fromOffset(200, 36), TextSize = 33, TextColor3 = i == 1 and AMBER or TEAL })
+		end
+	elseif k == -1 then
+		local meters = layer("Meters", 0.8)
+		p.meters = {}
+		plate(meters, 0.05, 0.5, 0.62, 0.235)
+		text(meters, { Position = UDim2.fromScale(0.1, 0.515), Size = UDim2.fromOffset(200, 16), TextSize = 13, Text = "LIMB LOAD" })
+		for i = 1, 9 do
+			p.meters[i] = bar(meters, { Position = UDim2.new(0.1, 0, 0.55, (i - 1) * 17), Size = UDim2.fromOffset(100, 9), BackgroundColor3 = i > 6 and AMBER or TEAL })
+		end
+	else
+		local list = layer("Systems", 1)
+		plate(list, 0.14, 0.5, 0.74, 0.17)
+		local names = k < 0 and { "LEFT HIP", "LEFT KNEE", "LEFT ANKLE", "LEFT GRIP" } or { "RIGHT HIP", "RIGHT KNEE", "RIGHT ANKLE", "RIGHT GRIP" }
+		for i, name in ipairs(names) do
+			local y = UDim.new(0.52, (i - 1) * 32)
+			bar(list, { Position = UDim2.new(UDim.new(0.19, 0), y), Size = UDim2.fromOffset(15, 15), BackgroundColor3 = i == 4 and AMBER or TEAL })
+			text(list, { Position = UDim2.new(UDim.new(0.19, 28), y), Size = UDim2.fromOffset(240, 15), TextSize = 17, Text = name })
+		end
+	end
+
+	-- marker that follows the scout craft from screen to screen
+	local track = layer("Track", 1.5)
+	p.trackBox = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(74, 46), BackgroundTransparency = 1, Visible = false }, track)
+	for _, c in ipairs({ { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }) do
+		local at, corner = UDim2.fromScale(c[1], c[2]), Vector2.new(c[1], c[2])
+		bar(p.trackBox, { AnchorPoint = corner, Position = at, Size = UDim2.fromOffset(16, 3), BackgroundColor3 = CORAL })
+		bar(p.trackBox, { AnchorPoint = corner, Position = at, Size = UDim2.fromOffset(3, 14), BackgroundColor3 = CORAL })
+	end
+	p.trackText = text(p.trackBox, { Position = UDim2.new(0, 0, 1, 6), Size = UDim2.fromOffset(128, 24), TextSize = 16, TextColor3 = CORAL, BackgroundColor3 = INK, BackgroundTransparency = 0.35, TextXAlignment = Enum.TextXAlignment.Center })
+	return p
+end
+
+---------------------------------------------------------------- console screens
+local dash = {}
+local function buildDash()
+	for k = -1, 1 do
+		local part = pod:WaitForChild("Dash" .. k)
+		local gui = make("SurfaceGui", {
+			Name = "HeronDash", Face = Enum.NormalId.Front, SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud,
+			PixelsPerStud = 200, LightInfluence = 0, Active = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			Adornee = part, ResetOnSpawn = false,
+		}, playerGui)
+		local root = bar(gui, { Size = UDim2.fromScale(1, 1), BackgroundColor3 = INK })
+		if k == 0 then
+			dash.log = {}
+			for i = 1, 4 do
+				dash.log[i] = text(root, { Position = UDim2.new(0, 22, 0, 12 + (i - 1) * 34), Size = UDim2.new(1, -40, 0, 30), TextSize = 21 })
+			end
+			dash.linkBack = bar(root, { Position = UDim2.new(0, 22, 1, -44), Size = UDim2.new(1, -44, 0, 20), BackgroundColor3 = Color3.fromRGB(20, 46, 50) })
+			dash.link = bar(dash.linkBack, { Size = UDim2.fromScale(0, 1), BackgroundColor3 = AMBER })
+		else
+			dash[k] = {}
+			for i = 1, 12 do
+				dash[k][i] = bar(root, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new((i - 0.5) / 13, 0, 0.88, 0), Size = UDim2.new(0, 18, 0.1, 0), BackgroundColor3 = k < 0 and TEAL or AMBER })
+			end
+		end
+		dash.guis = dash.guis or {}
+		table.insert(dash.guis, gui)
+	end
+end
+
+---------------------------------------------------------------- startup timeline (seconds after sitting down)
+local CONTROL_AT = 14.1
+local EVENTS = {
+	{ 0.5, "PILOT SEATED", "Clunk", 1 },
+	{ 1.4, "HATCH SEALED", "Clunk", 0.7 },
+	{ 1.9, "HARNESS LOCKED", "Clunk", 1.3 },
+	{ 2.5, "WAKING HERON-9", "Tick", 0.6 },
+	{ 3.3, "LISTENING TO HULL", "Tick", 0.8 },
+	{ 4.7, "FINDING THE HORIZON", "Tick", 0.9 },
+	{ 6.9, "LENSES OPENING", "Tick", 1 },
+	{ 8.9, "COLOUR RESTORED", "Tick", 1.3 },
+	{ 10.2, "INSTRUMENTS UP", "Tick", 1.6 },
+	{ 11.6, "GRIP TEST", "Clunk", 0.8 },
+	{ 14.1, "YOU HAVE CONTROL", "Tick", 2 },
+}
+
+local function ramp(t, a, b)
+	local x = clamp01((t - a) / (b - a))
+	return x * x * (3 - 2 * x)
+end
+local function keys(t, list)     -- smooth walk through {time, value} pairs
+	local last = list[1]
+	for _, key in ipairs(list) do
+		if t < key[1] then
+			return mix(last[2], key[2], ramp(t, last[1], key[1]))
+		end
+		last = key
+	end
+	return last[2]
+end
+
+local LIDS = { { 6.8, 0 }, { 7.15, 0.2 }, { 7.4, 0 }, { 7.65, 0 }, { 8.05, 0.5 }, { 8.25, 0.12 }, { 8.9, 1.02 } }
+local GRIP = { { 11.7, 0.08 }, { 12.1, 1 }, { 12.35, 1 }, { 12.7, 0 }, { 13, 1 }, { 13.15, 1 }, { 13.6, 0.08 } }
+local LINK = { { 2.6, 0 }, { 3.4, 0.12 }, { 4.6, 0.38 }, { 6.9, 0.44 }, { 7.9, 0.7 }, { 8.9, 0.78 }, { 10.3, 1 } }
+
+---------------------------------------------------------------- run state
+local active = false
+local startClock, lastClock, nextEvent = 0, 0, 1
+local lookYaw, lookPitch = 0, 0
+local rig = { pos = Vector3.zero, yaw = 0, speed = 0, phase = 0, steps = 0, shake = 0, grip = 0, gripHeld = false }
+local saved = {}
+local logLines = {}
+local built = false
+local sounds = {}
+local controls
+
+local function play(name, pitch)
+	local s = sounds[name]
+	if s then
+		s.PlaybackSpeed = pitch or 1
+		s:Play()
+	end
+end
+
+local function buildAll()
+	if built then return end
+	built = true
+	local template = useMap and copyMap() or buildDemoWorld()
+	for _, part in ipairs(screensFolder:GetChildren()) do
+		if part:GetAttribute("Index") then
+			table.insert(panels, buildPanel(part, template))
+		end
+	end
+	template:Destroy()
+	buildDash()
+	for name, id in pairs(CONFIG.Sounds) do
+		if id ~= "" then
+			sounds[name] = make("Sound", { Name = "Heron" .. name, SoundId = id, Volume = name == "Tick" and 0.25 or 0.5 }, eyePart)
+		end
+	end
+	pcall(function()
+		controls = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls()
+	end)
+end
+
+local function setScreensOn(on)
+	for _, p in ipairs(panels) do p.gui.Enabled = on end
+	for _, gui in ipairs(dash.guis) do gui.Enabled = on end
+end
+
+local function moveInput()
+	if controls then
+		local ok, v = pcall(function() return controls:GetMoveVector() end)
+		if ok and v then return v.X, -v.Z end
+	end
+	local function key(code) return UserInputService:IsKeyDown(code) and 1 or 0 end
+	return key(Enum.KeyCode.D) - key(Enum.KeyCode.A), key(Enum.KeyCode.W) - key(Enum.KeyCode.S)
+end
+
+local function blocked(x, z)
+	if useMap then return false end
+	if abs(x) > 400 or z < -360 or z > 480 then return true end
+	for _, c in ipairs(colliders) do
+		if abs(x - c[1]) < c[3] and abs(z - c[2]) < c[4] then return true end
+	end
+	return false
+end
+
+---------------------------------------------------------------- per-frame pieces
+local function stepRig(dt, t)
+	local steer, throttle = 0, 0
+	if t >= CONTROL_AT then steer, throttle = moveInput() end
+	rig.steer, rig.throttle = steer, throttle
+	rig.speed = mix(rig.speed, throttle * CONFIG.WalkSpeed * (throttle < 0 and 0.5 or 1), 1 - math.exp(-2.2 * dt))
+	rig.yaw = rig.yaw - RAD(CONFIG.TurnSpeed) * steer * dt
+	local dir = CFrame.Angles(0, rig.yaw, 0).LookVector
+	local move = dir * rig.speed * dt
+	if not blocked(rig.pos.X + move.X, rig.pos.Z) then rig.pos = rig.pos + Vector3.new(move.X, 0, 0) end
+	if not blocked(rig.pos.X, rig.pos.Z + move.Z) then rig.pos = rig.pos + Vector3.new(0, 0, move.Z) end
+
+	rig.phase = rig.phase + rig.speed * dt / 26 * math.pi
+	local steps = math.floor(rig.phase / math.pi)
+	if steps ~= rig.steps then
+		rig.steps = steps
+		rig.shake = math.min(1, abs(rig.speed) / CONFIG.WalkSpeed)
+		play("Step", 0.55)
+	end
+	rig.shake = rig.shake * math.exp(-5 * dt)
+	rig.grip = mix(rig.grip, rig.gripHeld and 1 or 0, 1 - math.exp(-7 * dt))
+end
+
+local function outsideEye(t)
+	local stride = math.min(1, abs(rig.speed) / CONFIG.WalkSpeed)
+	local bob = abs(sin(rig.phase)) * 1.6 * stride + sin(t * 0.9) * 0.25
+	local roll = sin(rig.phase) * 0.011 * stride
+	return CFrame.new(rig.pos + Vector3.new(0, bob, 0)) * CFrame.Angles(0, rig.yaw, 0)
+		* CFrame.Angles(sin(t * 0.7) * 0.004 - rig.speed * 0.0006, 0, roll)
+end
+
+local function droneAt(t)
+	local a = t * 0.16 - 1.55
+	local r = 330
+	local pos = Vector3.new(sin(a) * r * 1.5, 118 + sin(t * 0.6) * 16, -170 - cos(a) * r)
+	return CFrame.lookAt(pos, pos + Vector3.new(cos(a) * 1.5, 0, sin(a))) * CFrame.Angles(0, 0, -0.3)
+end
+
+local COMPASS = { [0] = "N", [45] = "NE", [90] = "E", [135] = "SE", [180] = "S", [225] = "SW", [270] = "W", [315] = "NW" }
+
+local function drawRibbon(p, heading)
+	local centre = heading + math.deg(p.yaw)
+	local function place(frame, deg, lift)
+		local rel = RAD(deg - centre)
+		frame.Visible = abs(tan(rel)) < p.tanW * 0.995
+		frame.Position = UDim2.fromScale(0.5 + tan(rel) / p.tanW / 2, 0.5 - tan(RAD(22)) / cos(rel) / p.tanH / 2 + lift / p.H)
+	end
+	local first = math.ceil((centre - 20) / 5) * 5
+	for i, tick in ipairs(p.ticks) do
+		local deg = first + (i - 1) * 5
+		local major = deg % 15 == 0
+		tick.Size = UDim2.fromOffset(major and 4 or 3, major and 24 or 13)
+		place(tick, deg, 0)
+	end
+	first = math.ceil((centre - 20) / 15) * 15
+	for i, label in ipairs(p.labels) do
+		local deg = first + (i - 1) * 15
+		label.Text = COMPASS[deg % 360] or string.format("%03d", deg % 360)
+		place(label, deg, -6)
+	end
+end
+
+local function drawLines(p, t)
+	local on = t > 2.4 and t < 5.1
+	local spread = ramp(t, 3.2, 4.0)
+	local close = ramp(t, 4.55, 5.05)
+	local flow = math.max(0, t - 3.4) ^ 2.1 * 0.42
+	local color = AMBER:Lerp(TEAL, ramp(t, 3.5, 4.4))
+	local reach = ramp(t, 2.45, 3.15) * 2.6            -- first line runs outward from the middle screen
+	local n = #p.lines
+	for i, line in ipairs(p.lines) do
+		line.Visible = on and (i == 1 or spread > 0.01)
+		if line.Visible then
+			local y = ((i - 1) / n + flow) % 1             -- lines rush past, faster and faster
+			local fromMid = (y - 0.5) * 2
+			fromMid = math.sign(fromMid) * abs(fromMid) ^ 1.8 * 0.5 * spread * (1 - close)
+			local width = clamp01(reach * 2 + 1 - abs(p.k) * 2)
+			if p.k == 0 then width = clamp01(reach * 2) end
+			line.AnchorPoint = Vector2.new(p.k == 0 and 0.5 or (p.k > 0 and 0 or 1), 0.5)
+			line.Position = UDim2.fromScale(p.k == 0 and 0.5 or (p.k > 0 and 0 or 1), 0.5 + fromMid)
+			local broken = 1 - 0.55 * spread * (1 - close) * abs(sin(i * 2.3 + t * 5 + p.k * 1.7))
+			line.Size = UDim2.new(p.k == 0 and width or clamp01((reach - abs(p.k) + 0.5)), 0, 0, 3 + 12 * abs(fromMid))
+			line.BackgroundTransparency = 1 - broken * 0.95
+			line.BackgroundColor3 = color
+		end
+	end
+end
+
+-- dawn on still water: rings spread from dead ahead and cross all five screens
+local DAWN = {   -- time, sky, horizon, water
+	{ 4.4, Color3.fromRGB(5, 9, 24), Color3.fromRGB(10, 26, 52), Color3.fromRGB(5, 12, 26) },
+	{ 5.2, Color3.fromRGB(18, 30, 84), Color3.fromRGB(38, 112, 150), Color3.fromRGB(12, 40, 78) },
+	{ 5.9, Color3.fromRGB(62, 74, 150), Color3.fromRGB(255, 166, 98), Color3.fromRGB(58, 62, 122) },
+	{ 6.6, Color3.fromRGB(150, 214, 226), Color3.fromRGB(255, 244, 220), Color3.fromRGB(126, 206, 208) },
+}
+local RINGS, RING_DASHES = 5, 44
+local function drawRipples(t)
+	local on = t > 4.4 and t < 6.95
+	for _, p in ipairs(panels) do
+		p.used = 0
+		p.wash.Visible = on
+	end
+	if on then
+		local a, b = DAWN[1], DAWN[2]
+		for i = 2, #DAWN - 1 do
+			if t > DAWN[i][1] then a, b = DAWN[i], DAWN[i + 1] end
+		end
+		local k = ramp(t, a[1], b[1])
+		local top, mid, low = a[2]:Lerp(b[2], k), a[3]:Lerp(b[3], k), a[4]:Lerp(b[4], k)
+		local colors = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, top), ColorSequenceKeypoint.new(0.49, mid),
+			ColorSequenceKeypoint.new(0.52, low:Lerp(mid, 0.45)), ColorSequenceKeypoint.new(1, low),
+		})
+		local veil = 1 - ramp(t, 4.4, 5) * (1 - ramp(t, 6.65, 6.92))
+		for _, p in ipairs(panels) do
+			p.washColor.Color = colors
+			p.wash.BackgroundTransparency = veil
+		end
+		local ink = Color3.fromRGB(120, 236, 224):Lerp(WHITE, ramp(t, 5.2, 6.1))
+		for ring = 1, RINGS do
+			local age = (ring / RINGS + math.max(0, t - 4.4) ^ 1.7 * 0.36) % 1
+			local spread = RAD(3) + age ^ 1.25 * RAD(112)
+			local fade = math.min(1, age * 6) * (1 - age ^ 3) * (1 - veil)
+			for i = 1, RING_DASHES do
+				local around = (i + ring * 0.5) / RING_DASHES * math.pi * 2
+				local function aim(angle)
+					return Vector3.new(sin(spread) * sin(angle), sin(spread) * cos(angle), -cos(spread))
+				end
+				local dir = aim(around)
+				local yaw = math.atan2(dir.X, -dir.Z)
+				for _, p in ipairs(panels) do
+					if abs(yaw - p.yaw) <= RAD(18) and p.used < #p.dashes then
+						local r1 = p.turn:PointToObjectSpace(dir)
+						local r2 = p.turn:PointToObjectSpace(aim(around + 0.02))
+						local x, y = r1.X / -r1.Z / p.tanW * p.W / 2, -r1.Y / -r1.Z / p.tanH * p.H / 2
+						if abs(y) < p.H * 0.5 then
+							local x2, y2 = r2.X / -r2.Z / p.tanW * p.W / 2, -r2.Y / -r2.Z / p.tanH * p.H / 2
+							local length = math.sqrt((x2 - x) ^ 2 + (y2 - y) ^ 2) / 0.02 * (math.pi * 2 / RING_DASHES)
+							p.used = p.used + 1
+							local dash = p.dashes[p.used]
+							dash.Visible = true
+							dash.Position = UDim2.new(0.5, x, 0.5, y)
+							dash.Rotation = math.deg(math.atan2(y2 - y, x2 - x))
+							dash.Size = UDim2.fromOffset(math.min(260, length * (0.5 + 0.35 * sin(i * 2.4 + ring))), 3 + 9 * age)
+							dash.BackgroundColor3 = ink
+							dash.BackgroundTransparency = 1 - fade * 0.9
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+	for _, p in ipairs(panels) do
+		for i = p.used + 1, p.shown or #p.dashes do
+			p.dashes[i].Visible = false
+		end
+		p.shown = p.used
+	end
+end
+
+local function drawPanel(p, t, dt, eye, hands, drone, heading)
+	p.camera.CFrame = eye * p.turn
+	local look = p.camera.CFrame.LookVector
+	p.sky.Position = UDim2.fromScale(0, 0.5 + look.Y / math.sqrt(1 - look.Y ^ 2) / p.tanH / 2)
+
+	-- eyelids
+	local open = keys(t, LIDS)
+	p.lidTop.Size = UDim2.fromScale(1, 0.5 * math.max(0, 1 - open))
+	p.lidLow.Size = p.lidTop.Size
+	local rim = (t > 6.7 and open < 1) and 0 or 1
+	p.rimTop.BackgroundTransparency, p.rimLow.BackgroundTransparency = rim, rim
+
+	-- sonar view first, then colour floods outward from the middle screen
+	local lit = ramp(t, 8.8 + abs(p.k) * 0.32, 9.4 + abs(p.k) * 0.32)
+	p.monoSky.BackgroundTransparency = lit
+	p.view.ImageColor3 = Color3.fromRGB(54, 150, 146):Lerp(WHITE, lit)
+	p.flash.BackgroundTransparency = 1 - 0.55 * lit * (1 - lit) * 4 * 0.8
+
+	drawLines(p, t)
+
+	for _, h in ipairs(p.hud) do
+		local since = t - 10.2 - h.delay
+		h.frame.Visible = since > 0 and (since > 0.42 or math.floor(since * 24) % 3 ~= 1)   -- flickers on
+	end
+
+	for _, a in ipairs(p.arms) do
+		a.part.CFrame = eye * hands[a.side][a.bone] * a.offset
+	end
+	for _, d in ipairs(p.drone) do
+		d.part.CFrame = drone * d.offset
+	end
+
+	drawRibbon(p, heading)
+
+	if p.drone[1] then
+		local rel = p.camera.CFrame:PointToObjectSpace(drone.Position)
+		local x, y = rel.X / -rel.Z / p.tanW, rel.Y / -rel.Z / p.tanH
+		p.trackBox.Visible = rel.Z < 0 and abs(x) < 0.86 and abs(y) < 0.92
+		p.trackBox.Position = UDim2.fromScale(0.5 + x / 2, 0.5 - y / 2)
+		p.trackText.Text = string.format("SCOUT %d", rel.Magnitude)
+	end
+
+	if p.ring then
+		local spin = t * 0.25
+		for i, tick in ipairs(p.ring) do
+			local a = i / #p.ring * math.pi * 2 + spin
+			tick.Position = UDim2.new(0.5, sin(a) * 128, 0.5, -cos(a) * 128)
+			tick.Rotation = math.deg(a)
+		end
+		p.diamond.Rotation = 45 + 90 * ramp(t, 10.7, 11.7)
+		for _, l in ipairs(p.ladder) do
+			l.frame.Position = UDim2.new(0.5, l.frame.Position.X.Offset, 0.5 - tan(RAD(l.deg) - math.asin(look.Y)) / p.tanH / 2, 0)
+		end
+		local show = t > CONTROL_AT and t < CONTROL_AT + 2.2
+		p.caption.Text = show and "YOU HAVE CONTROL" or ""
+	end
+	if p.read then
+		p.read[1].Text = string.format("%04.1f", abs(rig.speed) * 1.4)
+		p.read[2].Text = string.format("%03d", heading % 360)
+		p.read[3].Text = string.format("%02d", rig.steps % 100)
+	end
+	if p.meters then
+		for i, m in ipairs(p.meters) do
+			local load = 0.35 + 0.2 * sin(t * 1.3 + i * 1.9) + 0.35 * abs(rig.speed) / CONFIG.WalkSpeed * abs(sin(rig.phase + i))
+			m.Size = UDim2.fromOffset(30 + 170 * clamp01(load), 9)
+		end
+	end
+end
+
+local function drawCockpit(t)
+	local dark = ramp(t, 0.7, 1.7)
+	local day = ramp(t, 8.8, 9.9)
+	podLight.Brightness = 1.6 * (1 - dark) + 0.25 * dark + 0.75 * day
+	podLight.Color = Color3.fromRGB(255, 226, 184):Lerp(AMBER, dark * (1 - day)):Lerp(Color3.fromRGB(190, 226, 236), day)
+	lamp.Color = Color3.fromRGB(255, 226, 184):Lerp(Color3.fromRGB(36, 40, 44), dark)
+	for _, strip in ipairs(stripsFolder:GetChildren()) do
+		-- amber runs from behind the pilot to the front, then settles to teal
+		local on = ramp(t, 1.2 + (180 - (strip:GetAttribute("Angle") or 0)) / 180 * 1.0, 1.5 + (180 - (strip:GetAttribute("Angle") or 0)) / 180 * 1.0)
+		local pulse = t < 9.3 and 0.75 + 0.25 * sin(t * 6 - (strip:GetAttribute("Angle") or 0) / 24) or 1
+		local lit = AMBER:Lerp(Color3.fromRGB(70, 176, 164), day)
+		strip.Color = Color3.fromRGB(52, 40, 26):Lerp(lit, on * pulse)
+	end
+
+	for i, label in ipairs(dash.log) do      -- newest line on top
+		label.Text = logLines[#logLines + 1 - i] or ""
+		label.TextColor3 = i == 1 and AMBER or TEAL
+		label.TextTransparency = (i - 1) * 0.2
+	end
+	local link = keys(t, LINK)
+	dash.link.Size = UDim2.fromScale(link, 1)
+	dash.link.BackgroundColor3 = AMBER:Lerp(TEAL, ramp(t, 9.9, 10.5))
+	for _, k in ipairs({ -1, 1 }) do
+		for i, b in ipairs(dash[k]) do
+			local level = ramp(t, 2.4 + i * 0.06, 3 + i * 0.06) * (0.3 + 0.25 * sin(t * 2.6 + i * 0.8 * k) + 0.2 * sin(t * 4.1 + i * 1.7))
+			b.Size = UDim2.new(0, 18, math.max(0.03, level), 0)
+		end
+	end
+
+	for _, s in ipairs(sticks) do
+		local pivot = s.pivot * CFrame.Angles(RAD(-16) * (rig.throttle or 0), 0, RAD(-14) * (rig.steer or 0))
+		s.stick.CFrame = pivot * s.stickOffset
+		s.cap.CFrame = pivot * s.capOffset
+	end
+end
+
+local function hideOwnHead()
+	local character = player.Character
+	if not character then return end
+	for _, d in ipairs(character:GetDescendants()) do
+		if d:IsA("BasePart") or d:IsA("Decal") then
+			local name = d:IsA("Decal") and "Head" or d.Name
+			if name == "Head" or name == "UpperTorso" or name == "Torso" or d:FindFirstAncestorOfClass("Accessory") then
+				d.LocalTransparencyModifier = 1
+			end
+		end
+	end
+end
+
+local function drawPilotCamera(t, dt)
+	if UserInputService.MouseEnabled then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		local delta = UserInputService:GetMouseDelta()
+		lookYaw = lookYaw - delta.X * CONFIG.LookSpeed
+		lookPitch = lookPitch - delta.Y * CONFIG.LookSpeed
+	end
+	if UserInputService.GamepadEnabled then
+		for _, input in ipairs(UserInputService:GetGamepadState(Enum.UserInputType.Gamepad1)) do
+			if input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > 0.15 then
+				lookYaw = lookYaw - input.Position.X * 110 * dt
+				lookPitch = lookPitch + input.Position.Y * 80 * dt
+			end
+		end
+	end
+	lookYaw = math.clamp(lookYaw, -115, 115)
+	lookPitch = math.clamp(lookPitch, -55, 40)
+
+	-- glance down at the console while the lights go out, then up
+	local glance = -30 * ramp(t, 0.5, 1.3) * (1 - ramp(t, 2.2, 3.3))
+	local buzz = 0.012 * ramp(t, 3.4, 4.6) * (1 - ramp(t, 6.2, 6.8))
+	local jolt = rig.shake * 0.05
+	local shake = Vector3.new(sin(t * 61) * buzz, sin(t * 47) * buzz - jolt, 0)
+	local target = EYE * CFrame.new(shake) * CFrame.Angles(0, RAD(lookYaw), 0) * CFrame.Angles(RAD(lookPitch + glance - rig.shake * 0.7), 0, 0)
+
+	local camera = workspace.CurrentCamera
+	camera.CameraType = Enum.CameraType.Scriptable
+	camera.FieldOfView = mix(saved.fov or 70, CONFIG.PilotFov, ramp(t, 0, 1))
+	camera.CFrame = saved.camera and saved.camera:Lerp(target, ramp(t, 0, 1.1)) or target
+	if t > 0.75 then hideOwnHead() end
+end
+
+local function step()
+	if not active then return end
+	local now = os.clock()
+	local dt = math.min(0.1, now - lastClock)
+	lastClock = now
+	local t = (now - startClock) * CONFIG.BootSpeed
+
+	while EVENTS[nextEvent] and t >= EVENTS[nextEvent][1] do
+		local e = EVENTS[nextEvent]
+		table.insert(logLines, e[2])
+		play(e[3], e[4])
+		nextEvent = nextEvent + 1
+	end
+
+	stepRig(dt, t)
+	drawPilotCamera(t, dt)
+	drawCockpit(t)
+
+	local eye = outsideEye(t)
+	local raise = math.max(ramp(t, 10.8, 11.7) * (1 - ramp(t, 13.6, 14.4)), rig.grip)
+	local curl = math.max(keys(t, GRIP), rig.grip * (0.55 + 0.45 * sin(math.max(0, rig.grip - 0.5) * math.pi)))
+	local stride = sin(rig.phase) * math.min(1, abs(rig.speed) / CONFIG.WalkSpeed)
+	local hands = {
+		[-1] = handPose(-1, raise, curl, stride, sin(t * 1.3) * 0.3),
+		[1] = handPose(1, raise, curl, stride, sin(t * 1.3 + 0.6) * 0.3),
+	}
+	local drone = droneAt(t)
+	local heading = -math.deg(rig.yaw)
+	drawRipples(t)
+	for _, p in ipairs(panels) do
+		drawPanel(p, t, dt, eye, hands, drone, heading)
+	end
+end
+
+---------------------------------------------------------------- looking around by touch, squeezing the hands
+local touches = {}
+UserInputService.InputBegan:Connect(function(input, processed)
+	if active and input.UserInputType == Enum.UserInputType.Touch and not processed then
+		touches[input] = input.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	local last = touches[input]
+	if active and last then
+		lookYaw = lookYaw + (input.Position.X - last.X) * CONFIG.TouchLookSpeed
+		lookPitch = lookPitch + (input.Position.Y - last.Y) * CONFIG.TouchLookSpeed
+		touches[input] = input.Position
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	touches[input] = nil
+end)
+
+---------------------------------------------------------------- start and stop
+local function start()
+	if active then return end
+	buildAll()
+	local camera = workspace.CurrentCamera
+	saved = { camera = camera.CFrame, fov = camera.FieldOfView, type = camera.CameraType, light = podLight.Brightness, lightColor = podLight.Color, lamp = lamp.Color }
+	rig.pos, rig.speed, rig.phase, rig.steps, rig.shake, rig.grip, rig.gripHeld = START.Position, 0, 0, 0, 0, 0, false
+	local dir = START.LookVector
+	rig.yaw = math.atan2(-dir.X, -dir.Z)
+	lookYaw, lookPitch = 0, -3
+	logLines, nextEvent = {}, 1
+	startClock, lastClock = os.clock(), os.clock()
+	active = true
+	setScreensOn(true)
+	UserInputService.MouseIconEnabled = false
+	ContextActionService:BindAction("HeronGrip", function(_, state)
+		rig.gripHeld = state == Enum.UserInputState.Begin
+		return Enum.ContextActionResult.Sink
+	end, true, Enum.KeyCode.F, Enum.KeyCode.ButtonR2)
+	ContextActionService:SetTitle("HeronGrip", "Grip")
+	RunService:BindToRenderStep("HeronPod", Enum.RenderPriority.Camera.Value + 2, step)
+end
+
+local function stop()
+	if not active then return end
+	active = false
+	RunService:UnbindFromRenderStep("HeronPod")
+	ContextActionService:UnbindAction("HeronGrip")
+	setScreensOn(false)
+	table.clear(touches)
+	podLight.Brightness, podLight.Color, lamp.Color = saved.light, saved.lightColor, saved.lamp
+	for _, strip in ipairs(stripsFolder:GetChildren()) do strip.Color = AMBER end
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
+	local camera = workspace.CurrentCamera
+	camera.FieldOfView = saved.fov
+	camera.CameraType = Enum.CameraType.Custom
+
+	-- step out beside the seat, facing the hatch
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Health > 0 then
+		task.wait(0.15)
+		character:PivotTo(EYE * CFrame.new(2.6, -2.2, 4.4) * CFrame.Angles(0, -math.pi / 2, 0))
+	end
+end
+
+local function occupantChanged()
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid and seat.Occupant == humanoid then
+		start()
+	else
+		stop()
+	end
+end
+seat:GetPropertyChangedSignal("Occupant"):Connect(occupantChanged)
+
+-- get the screens ready before anyone sits, so sitting down never hitches
+task.delay(1, function()
+	buildAll()
+	if not active then setScreensOn(false) end
+end)
+]]></ProtectedString></Properties></Item></Item></roblox>
